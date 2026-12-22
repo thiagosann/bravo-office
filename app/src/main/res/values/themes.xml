@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.Leitor" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
+        <item name="android:colorAccent">@color/bronze</item>
+        <item name="android:colorPrimary">@color/bronze</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+    <color name="bg">#121212</color>
+    <color name="bronze">#C18C5D</color>
+</resources>
