@@ -6,13 +6,14 @@ plugins {
 }
 android {
     namespace = "br.bravo.leitordocs"
+    // A edição de PDF usa a API do Android 17 (API 37) por reflexão: o AGP 8.7 não compila contra a 37.
     compileSdk = 35
     defaultConfig {
         applicationId = "br.bravo.office"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/thiagosann/bravo-office/releases/latest/download/version.json\"")
     }
     // Chave fixa (fora do repo): sem ela, a atualização automática não instala por cima.

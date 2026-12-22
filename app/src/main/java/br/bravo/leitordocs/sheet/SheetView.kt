@@ -37,17 +37,39 @@ class SheetView(ctx: Context) : View(ctx) {
     private val scroller = OverScroller(ctx)
 
     fun setData(d: SheetData) {
-        data = d; rows = max(d.rowCount, 1); cols = max(d.maxCol, 1)
-        colX = FloatArray(cols + 1)
-        val minW = context.dp(56f); val maxW = context.dp(300f)
-        for (c in 0 until cols) {
-            var w = minW
-            for (r in 0 until minOf(rows, 400)) { val s = d.get(r, c) ?: continue; w = max(w, text.measureText(s, 0, minOf(s.length, 60)) + 2 * pad) }
-            colX[c + 1] = colX[c] + w.coerceAtMost(maxW)
-        }
+        data = d
+        colW = FloatArray(0); measureAll()
         sx = 0f; sy = 0f; zoom = 1f; selR = -1; selC = -1; matches.clear(); cur = -1
         invalidate()
     }
+
+    private var colW = FloatArray(0)
+
+    // linhas e colunas vazias a mais para dar espaço de digitar
+    private fun measureAll() {
+        val d = data ?: return
+        rows = max(d.rowCount + 30, 60); cols = max(d.maxCol + 4, 10)
+        val old = colW; colW = FloatArray(cols)
+        val minW = context.dp(64f); val maxW = context.dp(300f)
+        for (c in 0 until cols) {
+            if (c < old.size) { colW[c] = old[c]; continue }
+            var w = minW
+            for (r in 0 until minOf(d.rowCount, 400)) { val s = d.get(r, c) ?: continue; w = max(w, text.measureText(s, 0, minOf(s.length, 60)) + 2 * pad) }
+            colW[c] = w.coerceAtMost(maxW)
+        }
+        colX = FloatArray(cols + 1); for (c in 0 until cols) colX[c + 1] = colX[c] + colW[c]
+    }
+
+    /** Depois de uma edição: alarga a coluna se precisar e cresce a grade. */
+    fun refreshCell(r: Int, c: Int) {
+        val d = data ?: return
+        measureAll()
+        d.get(r, c)?.let { s -> val w = (text.measureText(s, 0, minOf(s.length, 60)) + 2 * pad).coerceAtMost(context.dp(300f))
+            if (c < colW.size && w > colW[c]) { colW[c] = w; for (k in 0 until cols) colX[k + 1] = colX[k] + colW[k] } }
+        invalidate()
+    }
+
+    fun selectCell(r: Int, c: Int) { if (r >= rows || c >= cols) { rows = max(rows, r + 30); cols = max(cols, c + 4); measureAll() }; select(r, c); reveal(r, c) }
 
     private fun maxX() = max(0f, colX[cols] * zoom - (width - headW * zoom))
     private fun maxY() = max(0f, rows * rowH * zoom - (height - headH * zoom))

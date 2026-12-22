@@ -5,7 +5,10 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
 /** CSV/TSV: detecta separador (; , ou tab) e codificação (UTF-8, senão Windows-1252). */
-class CsvSource(file: File, name: String) : SheetSource {
+class CsvSource(file: File, name: String) : EditableSheets() {
+    private var sep = ';'
+    override val saveExt = "csv"
+    override val canOverwrite = true
     override val names = listOf(name.substringBeforeLast('.'))
     private val data: SheetData
 
@@ -15,7 +18,7 @@ class CsvSource(file: File, name: String) : SheetSource {
             Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
         }.getOrElse { String(bytes, charset("windows-1252")) }.removePrefix("\uFEFF")
         val firstLine = text.lineSequence().firstOrNull() ?: ""
-        val sep = listOf(';', ',', '\t').maxByOrNull { c -> firstLine.count { it == c } } ?: ','
+        sep = listOf(';', ',', '\t').maxByOrNull { c -> firstLine.count { it == c } } ?: ','
         data = SheetData()
         var r = 0; var c = 0; val cell = StringBuilder(); var q = false; var i = 0
         while (i < text.length) {
@@ -41,4 +44,22 @@ class CsvSource(file: File, name: String) : SheetSource {
     }
 
     override fun load(i: Int) = data
+
+    override fun write(out: java.io.OutputStream) {
+        val w = out.bufferedWriter(Charsets.UTF_8)
+        w.write("\uFEFF")
+        for (r in 0 until data.rowCount) {
+            val row = data.rows[r]
+            if (row != null) {
+                var last = row.size - 1; while (last >= 0 && row[last] == null) last--
+                for (c in 0..last) {
+                    if (c > 0) w.write(sep.toString())
+                    val v = row[c] ?: ""
+                    w.write(if (v.contains(sep) || v.contains('"') || v.contains('\n')) "\"" + v.replace("\"", "\"\"") + "\"" else v)
+                }
+            }
+            w.write("\r\n")
+        }
+        w.flush()
+    }
 }

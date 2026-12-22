@@ -17,7 +17,9 @@ import java.util.zip.ZipFile
 /** Blocos de um documento já pronto para a tela. */
 sealed class Block {
     /** [align]: 0 esquerda, 1 centro, 2 direita. [indent] em pontos. [heading]: 0 normal, 1..3 título. */
-    class Para(val text: CharSequence, val align: Int, val indent: Float, val heading: Int) : Block()
+    class Para(val text: CharSequence, val align: Int, val indent: Float, val heading: Int,
+               /** ordem do w:p no document.xml (-1 = não editável: tabela, imagem, caixa de texto) */
+               val pIdx: Int = -1, val raw: CharSequence? = null, val label: String? = null) : Block()
     class Img(val path: String) : Block()
     class Table(val rows: List<List<CharSequence>>) : Block()
 }
@@ -168,13 +170,17 @@ class DocxParser(private val zip: ZipFile) {
         var bold = false; var italic = false; var under = false; var strike = false
         var size = 0; var color = 0; var hl = 0
         var emptyStreak = 0
+        var mp = ""
+        var pOrdinal = -1; var curP = -1; var pHasImage = false; var pNested = false
+
+        fun norm(name: String): String = if (mp.isNotEmpty() && name.startsWith(mp)) name.substring(mp.length) else if (mp.isEmpty()) name.substringAfter(':') else name
 
         fun run(): List<Block> {
             var ev = p.eventType
             while (ev != XmlPullParser.END_DOCUMENT) {
                 when (ev) {
-                    XmlPullParser.START_TAG -> start(p.local())
-                    XmlPullParser.END_TAG -> end(p.local())
+                    XmlPullParser.START_TAG -> { if (pOrdinal == -1 && mp.isEmpty() && p.name.contains(':') && p.depth == 1) mp = p.name.substringBefore(':') + ":"; start(norm(p.name)) }
+                    XmlPullParser.END_TAG -> end(norm(p.name))
                     XmlPullParser.TEXT -> if (inT && skip == 0) sb?.append(p.text)
                 }
                 ev = p.next()
@@ -183,16 +189,18 @@ class DocxParser(private val zip: ZipFile) {
         }
 
         fun start(n: String) {
-            if (skip > 0) { if (n == "Fallback") skip++; return }
+            if (skip > 0) { if (n.endsWith("Fallback")) skip++; return }
+            if (n.endsWith("Fallback")) { skip = 1; return }
+            if (n.endsWith(":blip")) { p.attr("embed")?.let { image(it) }; return }
+            if (n.endsWith(":imagedata")) { p.attr("id")?.let { image(it) }; return }
             when (n) {
-                "Fallback" -> skip = 1
                 "tbl" -> tables.add(Tbl())
                 "tr" -> tables.lastOrNull()?.row = ArrayList()
                 "tc" -> tables.lastOrNull()?.cell = SpannableStringBuilder()
                 "p" -> {
-                    pDepth++
-                    if (pDepth == 1) { sb = SpannableStringBuilder(); pStyle = null; jc = 0; numId = null; ilvl = 0; indLeft = 0f }
-                    else sb?.append('\n')
+                    pDepth++; pOrdinal++
+                    if (pDepth == 1) { sb = SpannableStringBuilder(); pStyle = null; jc = 0; numId = null; ilvl = 0; indLeft = 0f; curP = pOrdinal; pHasImage = false; pNested = false }
+                    else { sb?.append('\n'); pNested = true }
                 }
                 "pPr" -> inPPr = true
                 "pStyle" -> if (inPPr && pDepth == 1) pStyle = p.attr("val")
@@ -213,15 +221,13 @@ class DocxParser(private val zip: ZipFile) {
                 "tab" -> if (inRun && !inPPr) sb?.append('\t')
                 "br", "cr" -> if (inRun) sb?.append('\n')
                 "noBreakHyphen" -> if (inRun) sb?.append('-')
-                "blip" -> p.attr("embed")?.let { image(it) }
-                "imagedata" -> p.attr("id")?.let { image(it) }
             }
         }
 
         fun on(): Boolean { val v = p.attr("val"); return v == null || (v != "0" && v != "false" && v != "off") }
 
         fun end(n: String) {
-            if (skip > 0) { if (n == "Fallback") skip--; return }
+            if (skip > 0) { if (n.endsWith("Fallback")) skip--; return }
             when (n) {
                 "t" -> inT = false
                 "rPr" -> inRPr = false
@@ -255,6 +261,7 @@ class DocxParser(private val zip: ZipFile) {
 
         fun image(id: String) {
             val path = rels[id] ?: return
+            pHasImage = true
             if (tables.isNotEmpty()) { tables.last().cell?.append("[imagem]"); return }
             flushText(false)
             out.add(Block.Img(path)); emptyStreak = 0
@@ -268,7 +275,10 @@ class DocxParser(private val zip: ZipFile) {
             val st = pStyle?.let { styles[it] }
             val nId = numId ?: st?.numId
             val lv = if (numId != null) ilvl else st?.ilvl ?: ilvl
-            if (final && nId != null && s.isNotEmpty()) listLabel(nId, lv)?.let { s.insert(0, "$it\u2002") }
+            val editable = final && !pHasImage && !pNested && tables.isEmpty()
+            val raw = if (editable) SpannableStringBuilder(s).also { trimEnd(it) } else null
+            var label: String? = null
+            if (final && nId != null && s.isNotEmpty()) listLabel(nId, lv)?.let { label = "$it\u2002"; s.insert(0, label) }
             if (heading > 0 && s.isNotEmpty()) {
                 s.setSpan(StyleSpan(Typeface.BOLD), 0, s.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
                 s.setSpan(RelativeSizeSpan(when (heading) { 1 -> 1.55f; 2 -> 1.3f; 3 -> 1.15f; else -> 1.05f }), 0, s.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
@@ -278,10 +288,10 @@ class DocxParser(private val zip: ZipFile) {
             if (tables.isNotEmpty()) {
                 tables.last().cell?.let { c -> if (c.isNotEmpty()) c.append('\n'); c.append(text) }
             } else if (text.isEmpty()) {
-                if (final && ++emptyStreak <= 1) out.add(Block.Para("", jc, 0f, 0))
+                if (final && ++emptyStreak <= 1) out.add(Block.Para("", jc, 0f, 0, if (editable) curP else -1, raw, null))
             } else {
                 emptyStreak = 0
-                out.add(Block.Para(text, jc, indent, heading))
+                out.add(Block.Para(text, jc, indent, heading, if (editable) curP else -1, raw, label))
             }
             sb = if (final) null else SpannableStringBuilder()
         }

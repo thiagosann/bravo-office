@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /** Excel 97-2003 (.xls, BIFF8): valores, textos, datas e o último resultado salvo das fórmulas. */
-class XlsSource(cfb: Cfb) : SheetSource {
+class XlsSource(cfb: Cfb) : EditableSheets() {
     private val wb: ByteArray = cfb.stream("Workbook") ?: if (cfb.has("Book")) error("Excel 95 ou anterior: formato não suportado") else error("sem Workbook")
     private val b = ByteBuffer.wrap(wb).order(ByteOrder.LITTLE_ENDIAN)
     override val names = ArrayList<String>()
@@ -86,6 +86,8 @@ class XlsSource(cfb: Cfb) : SheetSource {
         }
         return pos
     }
+
+    override fun write(out: java.io.OutputStream) = MiniXlsx.write(out, names.indices.map { names[it] to load(it) })
 
     override fun load(i: Int): SheetData = synchronized(loaded) { loaded.getOrPut(i) { parseSheet(offsets[i]) } }
 

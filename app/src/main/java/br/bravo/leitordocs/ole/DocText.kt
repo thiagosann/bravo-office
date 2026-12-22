@@ -37,12 +37,13 @@ object DocText {
                 if (off + len <= wd.size) sb.append(String(wd, off, len, cp1252))
             } else if (fcRaw + len * 2 <= wd.size) sb.append(String(wd, fcRaw, len * 2, Charsets.UTF_16LE))
         }
-        return clean(sb).split('\r').map { line ->
-            Block.Para(line.trimEnd(), 0, 0f, 0)
-        }.fold(ArrayList<Block>()) { acc, b ->
-            val empty = (b as Block.Para).text.isEmpty()
-            if (!(empty && (acc.lastOrNull() as? Block.Para)?.text?.isEmpty() == true)) acc.add(b); acc
+        val out = ArrayList<Block>()
+        for (line in clean(sb).split('\r')) {
+            val t = line.trimEnd()
+            if (t.isEmpty() && (out.lastOrNull() as? Block.Para)?.text?.isEmpty() == true) continue
+            out.add(Block.Para(t, 0, 0f, 0, out.size, t, null))
         }
+        return out
     }
 
     /** Remove códigos de campo (mantém o resultado) e caracteres de controle do Word. */

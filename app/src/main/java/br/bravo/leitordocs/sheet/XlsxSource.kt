@@ -7,7 +7,7 @@ import org.xmlpull.v1.XmlPullParser
 import java.util.zip.ZipFile
 
 /** .xlsx lido direto do XML (sem Apache POI). Cada aba é lida só quando aberta. Fórmulas mostram o último valor salvo. */
-class XlsxSource(private val zip: ZipFile) : SheetSource {
+class XlsxSource(private val zip: ZipFile) : EditableSheets() {
     override val names = ArrayList<String>()
     private val paths = ArrayList<String>()
     private val shared = ArrayList<String>()
@@ -100,6 +100,20 @@ class XlsxSource(private val zip: ZipFile) : SheetSource {
     }
 
     override fun close() { runCatching { zip.close() } }
+
+    override val canOverwrite = true
+
+    override fun write(out: java.io.OutputStream) {
+        val replaced = HashMap<String, String>()
+        for ((sheet, e) in edits) {
+            if (e.isEmpty()) continue
+            val path = paths[sheet]
+            val xml = zip.getInputStream(zip.getEntry(path)).use { it.readBytes().decodeToString() }
+            replaced[path] = XlsxPatcher.patchSheet(xml, e) { s -> val id = xfFmt.getOrNull(s) ?: 0; NumFmt.isDate(id, fmtCodes[id]) }
+        }
+        zip.getEntry("xl/workbook.xml")?.let { we -> replaced["xl/workbook.xml"] = XlsxPatcher.patchWorkbook(zip.getInputStream(we).use { it.readBytes().decodeToString() }) }
+        XlsxPatcher.rewriteZip(zip, out, replaced)
+    }
 
     companion object {
         fun colOf(ref: String): Int { var c = 0; for (ch in ref) { if (ch !in 'A'..'Z') break; c = c * 26 + (ch - 'A' + 1) }; return c - 1 }

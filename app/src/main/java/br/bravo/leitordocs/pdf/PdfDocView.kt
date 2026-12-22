@@ -162,6 +162,7 @@ class PdfDocView(ctx: Context, private val renderer: PdfRenderer, private val pf
             drawMatches(canvas, i, r)
         }
         canvas.restore()
+        markRect?.let { canvas.drawRect(it, markPaint) }
         for (k in 1..2) { if (last + k < pageCount) request(last + k); if (first - k >= 0) request(first - k) }
         drawOverlay(canvas)
     }
@@ -194,7 +195,7 @@ class PdfDocView(ctx: Context, private val renderer: PdfRenderer, private val pf
             val bmp = runCatching {
                 Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
                     b.eraseColor(0xFFFFFFFF.toInt())
-                    renderer.openPage(i).use { it.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
+                    renderer.openPage(i).use { renderPage(it, b, null) }
                 }
             }.getOrNull()
             main.post { pending.remove(i); if (bmp != null && w == (pw[i] * fit).toInt()) { cache.put(i, bmp); invalidate() } }
@@ -220,7 +221,7 @@ class PdfDocView(ctx: Context, private val renderer: PdfRenderer, private val pf
                 val b = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull() ?: continue
                 b.eraseColor(0xFFFFFFFF.toInt())
                 val m = Matrix().apply { setScale(f * z, f * z); postTranslate((r.left - inter.left) * z, (r.top - inter.top) * z) }
-                renderer.openPage(i).use { it.render(b, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) }
+                renderer.openPage(i).use { renderPage(it, b, m) }
                 out.add(Patch(i, inter, b))
             }
             main.post { if (gen == patchGen) { patches = out; invalidate() } }
@@ -228,6 +229,132 @@ class PdfDocView(ctx: Context, private val renderer: PdfRenderer, private val pf
     }
 
     private fun scheduleHiRes() { removeCallbacks(hiRes); postDelayed(hiRes, 140) }
+
+    /** Renderiza mostrando também as anotações (marca-texto, texto, carimbo) no Android 15+. */
+    private fun renderPage(p: PdfRenderer.Page, b: Bitmap, m: Matrix?) {
+        if (Build.VERSION.SDK_INT >= 35) renderWithAnnots(p, b, m) else p.render(b, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+    }
+
+    @android.annotation.TargetApi(35)
+    private fun renderWithAnnots(p: PdfRenderer.Page, b: Bitmap, m: Matrix?) {
+        // texto(2) + marca-texto(4); no Android 17 também carimbo(8) e texto livre(16)
+        val flags = android.graphics.pdf.RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS or android.graphics.pdf.RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS or
+            (if (Build.VERSION.SDK_INT >= 37) 8 or 16 else 0)
+        p.render(b, null, m, android.graphics.pdf.RenderParams.Builder(android.graphics.pdf.RenderParams.RENDER_MODE_FOR_DISPLAY).setRenderFlags(flags).build())
+    }
+
+    // ---------- edição (Android 17+: anotações gravadas no próprio PDF) ----------
+    enum class Tool { NONE, SIGN, TEXT, MARK }
+    var tool = Tool.NONE
+        set(v) { field = v; markRect = null; invalidate() }
+    val editSupported get() = Build.VERSION.SDK_INT >= 37
+    var dirty = false; private set
+    /** Assinatura normalizada (largura 1). */
+    var signature: android.graphics.Path? = null
+    var signatureAspect = 0.4f
+    /** Pede o texto para a ferramenta Texto: (página, x, y em pontos). */
+    var onTextRequest: ((Int, Float, Float) -> Unit)? = null
+    var onEdited: (() -> Unit)? = null
+    private class Op(val page: Int, val annot: Boolean, val id: Int)
+    private val ops = ArrayList<Op>()
+    val canUndo get() = ops.isNotEmpty()
+    private var markRect: RectF? = null
+    private var toolTapped = false
+    private var markStart: android.graphics.PointF? = null
+    private val markPaint = Paint().apply { color = 0x66FFEB3B }
+
+    /** Ponto da tela → (página, x, y) em pontos da página. */
+    private fun toPage(x: Float, y: Float): Triple<Int, Float, Float>? {
+        if (!sized) return null
+        val dx = (sx + x) / zoom; val dy = (sy + y) / zoom
+        val i = pageAt(dy); val r = pageRect(i)
+        if (!r.contains(dx, dy)) return null
+        return Triple(i, (dx - r.left) / fit, (dy - r.top) / fit)
+    }
+
+    private fun refreshPage(i: Int) { cache.remove(i); patches = patches.filter { it.page != i }; invalidate(); scheduleHiRes() }
+
+    private fun commit(page: Int, annot: Boolean, add: (PdfRenderer.Page) -> Int) {
+        exec.execute {
+            val id = runCatching { renderer.openPage(page).use { add(it) } }.getOrElse { -1 }
+            main.post {
+                if (id >= 0) { ops.add(Op(page, annot, id)); dirty = true; refreshPage(page); onEdited?.invoke() }
+                else android.widget.Toast.makeText(context, "Não consegui editar esta página", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+        private fun placeSignature(page: Int, x: Float, y: Float) {
+        val sig = signature ?: return
+        val w = min(pw[page] * 0.38f, 200f); val h = w * signatureAspect
+        val path = android.graphics.Path(sig)
+        path.transform(Matrix().apply { setScale(w, w); postTranslate(x - w / 2, y - h / 2) })
+        commit(page, false) { p -> Pdf37.addPath(p, path, 0xFF1A2A6C.toInt(), 1.4f) }
+    }
+
+        fun addText(page: Int, x: Float, y: Float, text: String) {
+        if (text.isBlank()) return
+        val lines = text.split('\n'); val wpt = (lines.maxOf { it.length } * 6.2f + 10f).coerceAtMost(pw[page] - x); val hpt = lines.size * 15f + 6f
+        commit(page, true) { p -> Pdf37.addFreeText(p, RectF(x, y - 8f, x + wpt, y - 8f + hpt), text, 0xFF111111.toInt()) }
+    }
+
+        private fun addHighlight(page: Int, r: RectF) {
+        commit(page, true) { p -> Pdf37.addHighlight(p, r, 0x80FFEB3B.toInt()) }
+    }
+
+        fun undo() {
+        val op = ops.removeLastOrNull() ?: return
+        exec.execute {
+            runCatching { renderer.openPage(op.page).use { Pdf37.remove(it, op.annot, op.id) } }
+            main.post { dirty = ops.isNotEmpty(); refreshPage(op.page); onEdited?.invoke() }
+        }
+    }
+
+    /** Grava o PDF com as edições em [file] (na thread do renderizador). */
+    @android.annotation.TargetApi(35)
+    fun writeTo(file: java.io.File, done: (Throwable?) -> Unit) {
+        exec.execute {
+            val err = runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE).use { renderer.write(it, false) }
+            }.exceptionOrNull()
+            main.post { if (err == null) dirty = false; done(err) }
+        }
+    }
+
+    /** Toques das ferramentas; devolve true se consumiu o gesto. */
+    private fun toolTouch(ev: MotionEvent): Boolean {
+        if (tool == Tool.NONE || ev.pointerCount > 1) return false
+        when (tool) {
+            Tool.MARK -> {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { markStart = android.graphics.PointF(ev.x, ev.y); markRect = null }
+                    MotionEvent.ACTION_MOVE -> markStart?.let { st -> markRect = RectF(min(st.x, ev.x), min(st.y, ev.y), max(st.x, ev.x), max(st.y, ev.y)); invalidate() }
+                    MotionEvent.ACTION_UP -> {
+                        val r = markRect; val st = markStart; markRect = null; markStart = null; invalidate()
+                        if (r != null && st != null && r.width() > 12) {
+                            val a = toPage(r.left, st.y) ?: toPage(r.left, r.centerY()); val b = toPage(r.right, ev.y) ?: toPage(r.right, r.centerY())
+                            if (a != null && b != null && a.first == b.first && Build.VERSION.SDK_INT >= 37) {
+                                val hLine = max(12f, kotlin.math.abs(b.third - a.third))
+                                val top = min(a.third, b.third) - if (kotlin.math.abs(b.third - a.third) < 12f) 6f else 0f
+                                addHighlight(a.first, RectF(min(a.second, b.second), top, max(a.second, b.second), top + hLine))
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+            Tool.SIGN, Tool.TEXT -> {
+                if (ev.actionMasked == MotionEvent.ACTION_UP && ev.eventTime - ev.downTime < 400) {
+                    val t = toPage(ev.x, ev.y) ?: return true
+                    if (Build.VERSION.SDK_INT >= 37) { if (tool == Tool.SIGN) placeSignature(t.first, t.second, t.third) else onTextRequest?.invoke(t.first, t.second, t.third) }
+                    toolTapped = true; tool = Tool.NONE; onEdited?.invoke()
+                }
+                // deixa rolar e dar zoom normalmente; só o toque curto posiciona
+                return false
+            }
+            else -> return false
+        }
+    }
 
     // ---------- gestos ----------
     private val gd = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
@@ -240,7 +367,7 @@ class PdfDocView(ctx: Context, private val renderer: PdfRenderer, private val pf
             postInvalidateOnAnimation(); return true
         }
         override fun onDoubleTap(e: MotionEvent): Boolean { animateZoom(if (zoom < 1.5f) 2.5f else 1f, e.x, e.y); return true }
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { onTap?.invoke(); return true }
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean { if (!toolTapped) onTap?.invoke(); toolTapped = false; return true }
     })
     private val sgd = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean { zoomAround(zoom * d.scaleFactor, d.focusX, d.focusY); return true }
@@ -273,6 +400,7 @@ class PdfDocView(ctx: Context, private val renderer: PdfRenderer, private val pf
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) { draggingThumb = false; scheduleHiRes() }
             return true
         }
+        if (toolTouch(ev) && tool == Tool.MARK) return true
         sgd.onTouchEvent(ev)
         if (!sgd.isInProgress) gd.onTouchEvent(ev)
         if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) scheduleHiRes()

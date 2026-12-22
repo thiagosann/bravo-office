@@ -23,6 +23,8 @@ class SheetData {
         if (c + 1 > maxCol) maxCol = c + 1
     }
 
+    fun clear(r: Int, c: Int) { rows.getOrNull(r)?.let { if (c < it.size) it[c] = null }; nums.getOrNull(r)?.clear(c) }
+
     fun get(r: Int, c: Int): String? = rows.getOrNull(r)?.getOrNull(c)
     fun isNum(r: Int, c: Int) = nums.getOrNull(r)?.get(c) == true
     val rowCount get() = rows.size
@@ -32,6 +34,38 @@ interface SheetSource {
     val names: List<String>
     fun load(i: Int): SheetData
     fun close() {}
+    /** Extensão ao salvar e se pode sobrescrever o original (false = salva uma cópia .xlsx). */
+    val saveExt: String get() = "xlsx"
+    val canOverwrite: Boolean get() = false
+    val dirty: Boolean
+    /** Aplica o valor digitado; devolve o texto mostrado na célula. */
+    fun edit(sheet: Int, r: Int, c: Int, input: String): String
+    fun write(out: java.io.OutputStream)
+    fun markSaved()
+}
+
+/** Guarda as edições (acumuladas desde a abertura) e atualiza a grade na hora. */
+abstract class EditableSheets : SheetSource {
+    protected val edits = HashMap<Int, LinkedHashMap<Long, CellValue>>()
+    final override var dirty = false; private set
+    override fun markSaved() { dirty = false }
+
+    override fun edit(sheet: Int, r: Int, c: Int, input: String): String {
+        val v = CellValue.parse(input)
+        edits.getOrPut(sheet) { LinkedHashMap() }[(r.toLong() shl 20) or c.toLong()] = v
+        dirty = true
+        val d = load(sheet)
+        val old = d.get(r, c)?.trim() ?: ""
+        // número novo herda a cara do antigo (R$, %) para a tela não destoar do que o Excel vai mostrar
+        val shown = if (v is CellValue.Num && old.isNotEmpty() && d.isNum(r, c)) when {
+            old.startsWith("R$") -> "R$ " + java.text.DecimalFormat("#,##0.00", java.text.DecimalFormatSymbols(Locale("pt", "BR"))).format(v.v)
+            old.endsWith("%") && !input.contains('%') -> input.trim() + "%"
+            else -> input.trim()
+        } else input.trim()
+        d.clear(r, c)
+        if (v !is CellValue.Empty) d.set(r, c, shown, v is CellValue.Num || v is CellValue.Date)
+        return shown
+    }
 }
 
 /** Formatação de números e datas no padrão brasileiro (vírgula decimal, dd/MM/aaaa). */

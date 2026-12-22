@@ -33,7 +33,17 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply { setColor(C.BRONZE); cornerRadius = dp(14f) }
             setOnClickListener { pick() }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpi(56)))
-        root.addView(TextView(this).apply { text = "Recentes"; setTextColor(C.TEXT); textSize = 15f; setPadding(0, dpi(28), 0, dpi(8)) })
+        val quick = LinearLayout(this).apply { setPadding(0, dpi(12), 0, 0) }
+        fun q(icon: String, label: String, onClick: () -> Unit) = quick.addView(TextView(this).apply {
+            text = "$icon\n$label"; setTextColor(C.TEXT); textSize = 12f; gravity = Gravity.CENTER; setLineSpacing(0f, 1.15f)
+            background = GradientDrawable().apply { setColor(0); setStroke(dpi(1), 0xFF2A2A2A.toInt()); cornerRadius = dp(12f) }
+            setPadding(0, dpi(10), 0, dpi(10)); setOnClickListener { onClick() }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dpi(4); marginEnd = dpi(4) })
+        q("＋", "Documento") { startActivity(Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_NEW, "doc")) }
+        q("＋", "Planilha") { startActivity(Intent(this, ViewerActivity::class.java).putExtra(ViewerActivity.EXTRA_NEW, "sheet")) }
+        if (android.os.Build.VERSION.SDK_INT >= 37) q("✎", "Assinar PDF") { pickPdfToSign() }
+        root.addView(quick)
+        root.addView(TextView(this).apply { text = "Recentes"; setTextColor(C.TEXT); textSize = 15f; setPadding(0, dpi(24), 0, dpi(8)) })
         empty = TextView(this).apply { text = "Os arquivos que você abrir aparecem aqui.\nDica: abra um PDF pelo WhatsApp e escolha \"Bravo Office\" > \"Sempre\"."; setTextColor(C.MUTED); textSize = 14f }
         root.addView(empty)
         list = ListView(this).apply { divider = null; adapter = Adapter() }
@@ -59,15 +69,21 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION") startActivityForResult(i, 1)
     }
 
+    private fun pickPdfToSign() {
+        @Suppress("DEPRECATION") startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/pdf"), 2)
+    }
+
     @Deprecated("API antiga, mas leve")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(req, res, data)
         val u = data?.data ?: return
-        runCatching { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        view(u)
+        runCatching { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            .onFailure { runCatching { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        view(u, req == 2)
     }
 
-    private fun view(u: Uri) = startActivity(Intent(this, ViewerActivity::class.java).setData(u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    private fun view(u: Uri, sign: Boolean = false) = startActivity(Intent(this, ViewerActivity::class.java).setData(u)
+        .putExtra(ViewerActivity.EXTRA_SIGN, sign).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
 
     private fun openRecent(r: Recent) {
         val u = Uri.parse(r.uri)

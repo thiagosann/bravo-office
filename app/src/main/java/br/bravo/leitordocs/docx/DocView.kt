@@ -32,7 +32,17 @@ import java.util.concurrent.Executors
 import java.util.zip.ZipFile
 
 /** Mostra os blocos em lista reciclada (rola liso mesmo em documentos longos). Pinça muda o tamanho da letra. */
-class DocView(ctx: Context, private val blocks: List<Block>, private val zip: ZipFile?) : ListView(ctx) {
+class DocView(ctx: Context, blocks0: List<Block>, private val zip: ZipFile?) : ListView(ctx) {
+    private val blocks = blocks0.toMutableList()
+    /** true = .docx original: grava só os parágrafos editados. false = .doc/novo: gera um .docx com o texto todo. */
+    val patchMode = zip != null
+    private val edits = HashMap<Int, CharSequence>()
+    var dirty = false; private set
+    var editingPos = -1
+        set(v) { field = v; invalidateViews() }
+    /** Chamado ao tocar num parágrafo editável (posição na lista). */
+    var onEditRequest: ((Int, Block.Para) -> Unit)? = null
+    var onNotEditable: (() -> Unit)? = null
     private var scale = 1f
     private val imgExec = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -40,6 +50,7 @@ class DocView(ctx: Context, private val blocks: List<Block>, private val zip: Zi
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
     private val failed = HashSet<String>()
+    private val editBg = GradientDrawable().apply { setColor(0xFFFBF6F1.toInt()); setStroke(ctx.dpi(2), C.BRONZE); cornerRadius = ctx.dp(8f) }
 
     // busca: (bloco, início, tamanho)
     private val matches = ArrayList<IntArray>()
@@ -51,7 +62,39 @@ class DocView(ctx: Context, private val blocks: List<Block>, private val zip: Zi
         isFastScrollEnabled = blocks.size > 60
         selector = GradientDrawable().apply { setColor(0) }
         adapter = Adapter()
+        setOnItemClickListener { _, _, pos, _ ->
+            val b = blocks[pos]
+            if (b is Block.Para && b.pIdx >= 0) onEditRequest?.invoke(pos, b) else onNotEditable?.invoke()
+        }
     }
+
+    /** Aplica o texto editado ao parágrafo [pos] (mostra na hora; grava no salvar). */
+    fun applyEdit(pos: Int, newRaw: CharSequence) {
+        val b = blocks[pos] as? Block.Para ?: return
+        edits[b.pIdx] = android.text.SpannableStringBuilder(newRaw)
+        val disp = android.text.SpannableStringBuilder(newRaw)
+        val label = if (newRaw.isEmpty()) null else b.label
+        label?.let { disp.insert(0, it) }
+        if (b.heading > 0 && disp.isNotEmpty()) {
+            disp.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, disp.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
+            disp.setSpan(android.text.style.RelativeSizeSpan(when (b.heading) { 1 -> 1.55f; 2 -> 1.3f; 3 -> 1.15f; else -> 1.05f }), 0, disp.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
+        }
+        blocks[pos] = Block.Para(disp, b.align, b.indent, b.heading, b.pIdx, android.text.SpannableStringBuilder(newRaw), b.label)
+        dirty = true; invalidateViews()
+    }
+
+    /** Novo parágrafo vazio depois de [pos] (só no modo .doc/novo). */
+    fun addAfter(pos: Int): Int {
+        val next = (blocks.filterIsInstance<Block.Para>().maxOfOrNull { it.pIdx } ?: -1) + 1
+        blocks.add(pos + 1, Block.Para("", 0, 0f, 0, next, "", null)); dirty = true; invalidateViews(); return pos + 1
+    }
+
+    fun write(out: java.io.OutputStream) {
+        if (patchMode) DocxEditor.writeEdited(zip!!, out, edits)
+        else MiniDocx.write(out, blocks.filterIsInstance<Block.Para>().map { it.raw ?: it.text })
+    }
+
+    fun markSaved() { dirty = false }
 
     private val sgd = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(d: ScaleGestureDetector): Boolean {
@@ -73,7 +116,7 @@ class DocView(ctx: Context, private val blocks: List<Block>, private val zip: Zi
         override fun getItemId(p: Int) = p.toLong()
         override fun getViewTypeCount() = 3
         override fun getItemViewType(p: Int) = when (blocks[p]) { is Block.Para -> 0; is Block.Img -> 1; is Block.Table -> 2 }
-        override fun isEnabled(position: Int) = false
+        override fun isEnabled(position: Int) = true
 
         override fun getView(pos: Int, convert: View?, parent: ViewGroup): View = when (val b = blocks[pos]) {
             is Block.Para -> para(pos, b, convert as? TextView)
@@ -97,6 +140,7 @@ class DocView(ctx: Context, private val blocks: List<Block>, private val zip: Zi
             text = s
         }
         tv.text = text
+        tv.background = if (pos == editingPos) editBg else null
         return tv
     }
 
