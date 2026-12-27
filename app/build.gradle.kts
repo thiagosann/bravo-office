@@ -10,10 +10,10 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "br.bravo.office"
-        minSdk = 29
+        minSdk = 25
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.2.1"
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/thiagosann/bravo-office/releases/latest/download/version.json\"")
     }
     // Chave fixa (fora do repo): sem ela, a atualização automática não instala por cima.

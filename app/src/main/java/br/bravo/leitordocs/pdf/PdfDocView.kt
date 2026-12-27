@@ -236,6 +236,7 @@ class PdfDocView(ctx: Context, private val renderer: PdfRenderer, private val pf
     }
 
     @android.annotation.TargetApi(35)
+    @android.annotation.SuppressLint("WrongConstant") // 8 e 16 são flags do Android 17, ausentes no SDK 35
     private fun renderWithAnnots(p: PdfRenderer.Page, b: Bitmap, m: Matrix?) {
         // texto(2) + marca-texto(4); no Android 17 também carimbo(8) e texto livre(16)
         val flags = android.graphics.pdf.RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS or android.graphics.pdf.RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS or

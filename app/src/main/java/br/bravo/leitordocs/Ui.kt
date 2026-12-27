@@ -29,6 +29,17 @@ fun Context.barButton(label: String, sizeSp: Float = 20f, onClick: () -> Unit): 
     foreground = ta.getDrawable(0); ta.recycle()
 }
 
+/**
+ * Margens das barras do sistema. Só o Android 15+ desenha o app atrás das barras (edge-to-edge
+ * obrigatório com targetSdk 35); nos anteriores o sistema já posiciona a tela, então margem zero.
+ */
+fun android.view.View.onBars(withIme: Boolean = false, apply: (Int, Int, Int, Int) -> Unit) {
+    if (android.os.Build.VERSION.SDK_INT >= 35) setOnApplyWindowInsetsListener { _, ins ->
+        val t = android.view.WindowInsets.Type.systemBars() or (if (withIme) android.view.WindowInsets.Type.ime() else 0)
+        val b = ins.getInsets(t); apply(b.left, b.top, b.right, b.bottom); ins
+    } else apply(0, 0, 0, 0)
+}
+
 interface Searchable {
     /** Busca [q]; [cb] recebe (total, terminou). */
     fun search(q: String, cb: (Int, Boolean) -> Unit)

@@ -25,6 +25,7 @@ object Saver {
                 }.isSuccess
                 if (ok) return Result(original, true, name)
             }
+            if (android.os.Build.VERSION.SDK_INT < 29) return saveLegacy(c, tmp, name)
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -37,6 +38,20 @@ object Saver {
             return Result(uri, false, DocLoader.displayName(c, uri).ifEmpty { name })
         } finally { tmp.delete() }
     }
+
+    /** Android 7–9: grava direto em Download/Bravo Office (pede WRITE_EXTERNAL_STORAGE antes). */
+    @Suppress("DEPRECATION")
+    private fun saveLegacy(c: Context, tmp: File, name: String): Result {
+        val dir = File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "Bravo Office").apply { mkdirs() }
+        var f = File(dir, name); var n = 2
+        val base = name.substringBeforeLast('.'); val ext = name.substringAfterLast('.', "")
+        while (f.exists()) { f = File(dir, "$base ($n)" + if (ext.isEmpty()) "" else ".$ext"); n++ }
+        tmp.inputStream().use { i -> f.outputStream().use { i.copyTo(it) } }
+        android.media.MediaScannerConnection.scanFile(c, arrayOf(f.absolutePath), null, null)
+        return Result(androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.files", f), false, f.name)
+    }
+
+    val needsStoragePermission get() = android.os.Build.VERSION.SDK_INT < 29
 
     fun stamp(): String = java.text.SimpleDateFormat("yyyy-MM-dd HH'h'mm", java.util.Locale("pt", "BR")).format(java.util.Date())
 

@@ -21,7 +21,6 @@ import android.text.style.UnderlineSpan
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
-import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -132,10 +131,7 @@ class ViewerActivity : Activity() {
         bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C.BAR) }
         root.addView(bottom)
 
-        root.setOnApplyWindowInsetsListener { v, ins ->
-            val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-            v.setPadding(b.left, b.top, b.right, b.bottom); ins
-        }
+        root.onBars(withIme = true) { l, t, r, b -> root.setPadding(l, t, r, b) }
         setContentView(root)
     }
 
@@ -189,6 +185,7 @@ class ViewerActivity : Activity() {
 
     /** Digitalização da Câmera Bravo (ou imagens compartilhadas) → PDF salvo em Download/Bravo Office e aberto. */
     private fun openScan(i: Intent) {
+        if (!withStorage { openScan(i) }) return
         val uris = ArrayList<Uri>()
         i.clipData?.let { cd -> for (k in 0 until cd.itemCount) cd.getItemAt(k).uri?.let { uris.add(it) } }
         if (uris.isEmpty()) {
@@ -456,6 +453,7 @@ class ViewerActivity : Activity() {
     // ---------- salvar ----------
     private fun save() {
         val spec = saveSpec ?: return
+        if (!withStorage { save() }) return
         saveBtn.isEnabled = false; saveBtn.text = "Salvando…"
         val original = uri
         io.execute {
@@ -478,6 +476,22 @@ class ViewerActivity : Activity() {
                 }.onFailure { toast("Não consegui salvar: ${it.message}") }
             }
         }
+    }
+
+    // Android 7–9: gravar em Download exige pedir a permissão de armazenamento (uma vez).
+    private var afterPermission: (() -> Unit)? = null
+    private fun withStorage(then: () -> Unit): Boolean {
+        if (!Saver.needsStoragePermission || checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true
+        afterPermission = then
+        requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 7)
+        return false
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        val next = afterPermission; afterPermission = null
+        if (code == 7 && res.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) next?.invoke()
+        else toast("Sem a permissão de armazenamento não dá para salvar em Download")
     }
 
     private fun confirmDiscard(then: () -> Unit) {

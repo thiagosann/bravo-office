@@ -10,7 +10,6 @@ import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.widget.BaseAdapter
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -50,9 +49,7 @@ class MainActivity : Activity() {
         root.addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         list.setOnItemClickListener { _, _, pos, _ -> openRecent(items[pos]) }
         list.setOnItemLongClickListener { _, _, pos, _ -> Recents.remove(this, items[pos].uri); refresh(); true }
-        root.setOnApplyWindowInsetsListener { v, ins ->
-            val b = ins.getInsets(WindowInsets.Type.systemBars()); v.setPadding(dpi(20) + b.left, dpi(28) + b.top, dpi(20) + b.right, b.bottom); ins
-        }
+        root.onBars { l, t, r, b -> root.setPadding(dpi(20) + l, dpi(28) + t, dpi(20) + r, b) }
         setContentView(root)
         Updater.checkLater(this)
     }

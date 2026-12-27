@@ -57,7 +57,7 @@ object Updater {
     }
 
     private fun download(a: Activity, apkUrl: String) {
-        if (!a.packageManager.canRequestPackageInstalls()) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !a.packageManager.canRequestPackageInstalls()) {
             Toast.makeText(a, "Permita instalar apps desta fonte e toque em Atualizar de novo", Toast.LENGTH_LONG).show()
             a.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${a.packageName}")))
             return
